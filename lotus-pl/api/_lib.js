@@ -178,6 +178,10 @@ function buildDay(store, date, tcRecords, orders, dayCfg, overrides, settings) {
   const valid = orders.filter((o) => !o.cancelled);
   const sum = { normal: 0, late: 0, champagne: 0, medals: 0, discount: 0 };
   for (const o of valid) for (const k in sum) sum[k] += o[k];
+  // 後から削除したシフト（打刻）は集計に入れない（removed で返して、元に戻せるようにする）
+  const isDel = (r) => !!((overrides && overrides[r.id]) || {}).deleted;
+  const removed = tcRecords.filter(isDel).map((r) => ({ id: r.id, staff: r.staff, store, date, in: r.in, out: r.out }));
+  tcRecords = tcRecords.filter((r) => !isDel(r));
   const recs = tcRecords.map((r) => {
     const ov = (overrides && overrides[r.id]) || {};
     const inI = 'in' in ov ? ov.in : r.in;
@@ -194,7 +198,7 @@ function buildDay(store, date, tcRecords, orders, dayCfg, overrides, settings) {
       const max = new Date(inI) >= new Date(endAt) ? 0 : diffHours(inI, endAt);
       if (hours == null || hours > max) { hours = max; capped = true; }
     }
-    return { id: r.id, staff: r.staff, store, date, in: inI, out: outI, hours, capped, wageEnd: WAGE_END[store] || null, cash: 'cash' in ov ? ov.cash : r.startCash, tcNormal: r.tcNormal, edited: Object.keys(ov).length > 0, manual: !!r.manual };
+    return { id: r.id, staff: r.staff, store, date, in: inI, out: outI, hours, capped, wageEnd: WAGE_END[store] || null, cash: 'cash' in ov ? ov.cash : r.startCash, tcNormal: r.tcNormal, edited: Object.keys(ov).filter((k) => k !== 'deleted').length > 0, manual: !!r.manual };
   });
   // 計上担当（売上とバックが付く人）: 手動指定 > タイムカードの日締め代表 > 最初に出勤した人
   let holder = null;
@@ -266,7 +270,7 @@ function buildDay(store, date, tcRecords, orders, dayCfg, overrides, settings) {
   }
   // 打刻がない日でも会計があれば売上は数える
   const unassigned = !holder && valid.length ? { ...sum, daily: sum.normal + sum.late + sum.champagne } : null;
-  return { records: recs, orders, unassigned };
+  return { records: recs, orders, unassigned, removed };
 }
 
 module.exports = {
