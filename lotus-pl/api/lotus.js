@@ -49,7 +49,7 @@ const actions = {
     for (const s of stores) for (const d of days) keys.push(`tc:${s}:${d}`, `day:${s}:${d}`, `ov:${s}:${d}`, `man:${s}:${d}`, `ms:${s}:${d}`);
     const vals = keys.length ? await L.getJSON(keys) : [];
     const [settings, plansAll] = await L.getJSON(['settings', `plans:${month}`]);
-    const records = [], orders = [], excluded = [];
+    const records = [], orders = [], excluded = [], removed = [];
     const startDate = (settings && settings.startDate) || '';
     let i = 0;
     for (const s of stores) for (const d of days) {
@@ -66,11 +66,12 @@ const actions = {
       const day = L.buildDay(s, d, tcRecs, ords, cfg, ov, settings);
       if (startDate && d < startDate) continue; // 集計開始日より前は含めない
       records.push(...day.records);
+      removed.push(...(day.removed || []));
       // 打刻（出勤）がない店舗・日の売上は集計しない（入力画面用に excluded で返す）
       (day.records.length ? orders : excluded).push(...ords.filter((o) => !o.cancelled));
     }
     const plans = (plansAll || []).filter((p) => stores.includes(p.store));
-    return { records, orders, excluded, plans, businessDate: today, startDate, errors: [...new Set(errors)], kv: L.kvHasStore() };
+    return { records, orders, excluded, removed, plans, businessDate: today, startDate, errors: [...new Set(errors)], kv: L.kvHasStore() };
   },
 
   // 打刻・レジ金の修正（タイムカード側のデータは書き換えず、このアプリ内で上書き）
@@ -83,6 +84,8 @@ const actions = {
     if (reset) delete map[id];
     else {
       const o = map[id] || {};
+      // deleted: true … シフトを削除（タイムカードの記録は残し、このアプリの集計から外す）
+      if (patch && 'deleted' in patch) { if (patch.deleted) o.deleted = true; else delete o.deleted; }
       for (const k of ['in', 'out', 'hours', 'cash']) {
         if (patch && k in patch) {
           const v = patch[k];
@@ -172,7 +175,7 @@ const actions = {
     return { ok: true };
   },
   // 計上を後から入力（デジタルメニューを使わなかった日など）。空で保存すると削除
-  async manualSales({ store, date, sales, per }, { write }) {
+  async manualSales({ store, date, sales, per, zero }, { write }) {
     write();
     if (!L.STORES.includes(store) || !L.isDate(date)) throw L.httpError(400, '入力内容を確認してください');
     const KS = ['normal', 'late', 'champagne', 'medals', 'discount', 'guests'];
@@ -188,7 +191,9 @@ const actions = {
         f.per = p;
       }
     }
-    const empty = KS.every((k) => !f[k]);
+    // zero: true … その日の売上を「0円」で確定する（デジタルメニューの会計を0円に置き換える）
+    if (zero) { f = clean({}); f.zero = true; }
+    const empty = !zero && KS.every((k) => !f[k]);
     await L.setJSON([[`ms:${store}:${date}`, empty ? null : f]]);
     return { ok: true, sales: empty ? null : f };
   },
