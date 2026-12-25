@@ -118,7 +118,7 @@
       const j = await api('data', { month: ym, store: state.store, force: !!force });
       const firstLoad = !serverBusinessDate;
       if (j.businessDate) serverBusinessDate = j.businessDate;
-      state.cache[key] = { records: j.records, orders: j.orders, plans: j.plans, errors: j.errors || [], kv: j.kv, startDate: j.startDate || '', at: Date.now() };
+      state.cache[key] = { records: j.records, orders: j.orders, removed: j.removed || [], plans: j.plans, errors: j.errors || [], kv: j.kv, startDate: j.startDate || '', at: Date.now() };
       setSync(j.errors && j.errors.length ? 'err' : 'ok');
       // 初回：タイムカードの営業日に合わせて表示日を補正
       if (firstLoad && serverBusinessDate && state.tab === 'daily' && state.day !== serverBusinessDate && !state.userPickedDay) {
@@ -344,7 +344,26 @@
         </dl>
         <div class="hint">修正はこのアプリの中だけに保存され、タイムカード側の記録は変わりません。${r.edited ? '<button class="linkbtn" data-act="resetov" data-id="' + r.id + '">修正を取り消してタイムカードの値に戻す</button>' : ''}</div>
       </div>
-      <div class="sh-f"><button class="btn" data-act="close">キャンセル</button><button class="btn primary" data-act="save" data-id="${r.id}">保存</button></div>`);
+      <div class="sh-f"><button class="btn danger" data-act="delshift" data-id="${r.id}" style="margin-right:auto">このシフトを削除</button><button class="btn" data-act="close">キャンセル</button><button class="btn primary" data-act="save" data-id="${r.id}">保存</button></div>`);
+  }
+
+  // シフト（出勤）を後から削除：手入力の出勤は消す。打刻はタイムカードに残したまま、このアプリの集計から外す（あとで元に戻せる）
+  async function delShift(id) {
+    const r = data().records.find((x) => x.id === id) || (allData() && allData().records.find((x) => x.id === id));
+    if (!r) return;
+    if (!confirm(`${r.staff}（${r.store}・${dayLabel(r.date)}）のシフトを削除しますか？${r.manual ? '' : '\nタイムカードの記録はそのまま残り、このアプリの集計から外れます。'}`)) return;
+    try {
+      if (r.manual) await api('manualDelete', { store: r.store, date: r.date, id }, true);
+      else await api('override', { store: r.store, date: r.date, id, patch: { deleted: true } }, true);
+      if ($('#actual')) { await afterActual(r.date, 'シフトを削除しました'); return; } // 日付の実績入力から消したときは、その画面に戻る
+      closeSheet(); toast('シフトを削除しました');
+      for (const k of Object.keys(state.cache)) if (k.startsWith(currentYm() + '|')) delete state.cache[k];
+      await load(true);
+    } catch (e) { toast(e.message); }
+  }
+  async function undelShift(id, st, ds) {
+    try { await api('override', { store: st, date: ds, id, patch: { deleted: false } }, true); await afterActual(ds, 'シフトを元に戻しました'); }
+    catch (e) { toast(e.message); }
   }
 
   async function saveEdit(id) {
@@ -495,7 +514,7 @@
   async function ensureAll(force) {
     if (!force && allData()) return;
     const j = await api('data', { month: currentYm(), store: 'all' });
-    state.cache[allKey()] = { records: j.records, orders: j.orders, excluded: j.excluded || [], plans: j.plans, errors: j.errors || [], kv: j.kv, startDate: j.startDate || '', at: Date.now() };
+    state.cache[allKey()] = { records: j.records, orders: j.orders, excluded: j.excluded || [], removed: j.removed || [], plans: j.plans, errors: j.errors || [], kv: j.kv, startDate: j.startDate || '', at: Date.now() };
   }
   function actualSection(ds) {
     const d = allData();
@@ -505,6 +524,7 @@
     const del = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>';
     const block = (st, i) => {
       const mine = d.records.filter((r) => r.store === st && r.date === ds);
+      const gone = (d.removed || []).filter((r) => r.store === st && r.date === ds);
       const allO = [...d.orders, ...(d.excluded || [])];
       const menu = allO.filter((o) => o.store === st && o.date === ds && !o.manual);
       const menuSum = sumOrders(menu);
@@ -517,7 +537,8 @@
         <div class="fld"><label>出勤</label>
           ${mine.length ? `<div class="plist">${mine.map((r) => `<div class="pi"><b>${esc(r.staff)}</b><span class="t">${r.in ? hm(r.in) : '—'}–${r.out ? hm(r.out) : ''}</span>${r.manual ? '<span class="badge mute">手入力</span>' : '<span class="badge ok">打刻</span>'}
             <button class="linkbtn" data-act="edit" data-id="${r.id}" style="margin-left:auto">修正</button>
-            ${r.manual ? `<button class="del" data-act="delman" data-id="${r.id}" data-store="${st}" data-date="${ds}" aria-label="削除">${del}</button>` : ''}</div>`).join('')}</div>` : '<div class="hint">出勤なし</div>'}
+            ${r.manual ? `<button class="del" data-act="delman" data-id="${r.id}" data-store="${st}" data-date="${ds}" aria-label="削除">${del}</button>` : `<button class="del" data-act="delshift" data-id="${r.id}" aria-label="削除">${del}</button>`}</div>`).join('')}</div>` : '<div class="hint">出勤なし</div>'}
+          ${gone.length ? `<div class="plist" style="margin-top:6px">${gone.map((r) => `<div class="pi gone"><b>${esc(r.staff)}</b><span class="t">${r.in ? hm(r.in) : '—'}–${r.out ? hm(r.out) : ''}</span><span class="badge mute">削除済み</span><button class="linkbtn" data-act="undelshift" data-id="${r.id}" data-store="${st}" data-date="${ds}" style="margin-left:auto">元に戻す</button></div>`).join('')}</div>` : ''}
         </div>
         <div class="row3 act-att">
           <div class="fld"><label for="a-staff-${i}">スタッフ</label><select id="a-staff-${i}">${staffList.map((x) => `<option ${x === DEFAULT_STAFF ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
@@ -971,6 +992,8 @@
       case 'savestart': saveStart(); break;
       case 'addman': addManual(b.dataset.date, b.dataset.store, b.dataset.i); break;
       case 'delman': delManual(b.dataset.id, b.dataset.store, b.dataset.date); break;
+      case 'delshift': delShift(b.dataset.id); break;
+      case 'undelshift': undelShift(b.dataset.id, b.dataset.store, b.dataset.date); break;
       case 'savems': saveManualSales(b.dataset.date); break;
       case 'gotoday': state.day = b.dataset.date; state.userPickedDay = true; state.tab = 'daily'; lsSet(LS.tab, 'daily'); renderTabs(); window.scrollTo({ top: 0 }); load(); break;
       case 'dayplan': openDayPlan(b.dataset.date); break;
